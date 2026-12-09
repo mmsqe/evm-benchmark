@@ -256,4 +256,11 @@ func TestUndersaturatedFlagsSenderBoundRuns(t *testing.T) {
 			t.Errorf("%s: Undersaturated() = %v, want %v", tc.name, got, tc.want)
 		}
 	}
+
+	// A pool capped far below the load never holds a quarter of it; having
+	// filled up is what shows the chain was behind.
+	capped := BroadcastStats{Sent: 4_000_000, MaxPending: 524_288, Throttled: 1}
+	if capped.Undersaturated() {
+		t.Error("a run whose pool filled up was reported as keeping pace with the sender")
+	}
 }

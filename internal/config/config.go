@@ -132,6 +132,9 @@ func expandSpecPaths(spec *messages.BenchmarkSpec) {
 	spec.AllegroBin = expandPath(spec.AllegroBin)
 	spec.AllegroXtaskBin = expandPath(spec.AllegroXtaskBin)
 	spec.RethBin = expandPath(spec.RethBin)
+	spec.CommonwareBin = expandPath(spec.CommonwareBin)
+	spec.CommonwareDeployBin = expandPath(spec.CommonwareDeployBin)
+	spec.CommonwareLoadgenBin = expandPath(spec.CommonwareLoadgenBin)
 	spec.ChainsConfigPath = expandPath(spec.ChainsConfigPath)
 	spec.PatchImage.SourceDir = expandPath(spec.PatchImage.SourceDir)
 	// Not paths, but read from the environment too, so a public-network config

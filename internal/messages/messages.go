@@ -126,6 +126,18 @@ type BenchmarkSpec struct {
 	// Extra flags for fullnode launchers only, after reth_node_args.
 	RethFullnodeArgs []string `yaml:"reth_fullnode_args"`
 
+	// Commonware-family settings (chain_family: commonware);
+	// examples/config.commonware.jsonnet explains each.
+	CommonwareBin             string   `yaml:"commonware_bin"`
+	CommonwareDeployBin       string   `yaml:"commonware_deploy_bin"`
+	CommonwareLoadgenBin      string   `yaml:"commonware_loadgen_bin"`
+	CommonwareBasePort        int      `yaml:"commonware_base_port"`
+	CommonwareValidators      int      `yaml:"commonware_validators"`
+	CommonwareLeaderTermViews int      `yaml:"commonware_leader_term_views"`
+	CommonwareGasLimit        int64    `yaml:"commonware_gas_limit"`
+	CommonwareWorkload        string   `yaml:"commonware_workload"`
+	CommonwareDeployArgs      []string `yaml:"commonware_deploy_args"`
+
 	// Percentage (0-100) of each account's transactions the shared signer sends
 	// to bench.HotRecipient instead of back to the sender.
 	HotRecipientPercent int `yaml:"hot_recipient_percent"`

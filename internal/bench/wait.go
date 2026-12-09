@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// sleep waits d, or returns the context's error if it ends first.
-func sleep(ctx context.Context, d time.Duration) error {
+// Sleep waits d, or returns the context's error if it ends first.
+func Sleep(ctx context.Context, d time.Duration) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -31,7 +31,7 @@ func WaitForPort(ctx context.Context, host string, port int, timeout time.Durati
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timeout waiting for %s: %w", addr, err)
 		}
-		if err := sleep(ctx, 100*time.Millisecond); err != nil {
+		if err := Sleep(ctx, 100*time.Millisecond); err != nil {
 			return err
 		}
 	}
@@ -50,7 +50,28 @@ func WaitForHeight(ctx context.Context, client *http.Client, rpcURL string, targ
 			}
 			return fmt.Errorf("timeout waiting for height %d, latest %d", target, h)
 		}
-		if err := sleep(ctx, time.Second); err != nil {
+		if err := Sleep(ctx, time.Second); err != nil {
+			return err
+		}
+	}
+}
+
+// WaitForCatchUp waits until an endpoint that trails its chain, such as one
+// served by an indexer, reaches target. It gives up once the height has not
+// moved for stallAfter.
+func WaitForCatchUp(ctx context.Context, client *http.Client, rpcURL string, target int64, stallAfter time.Duration) error {
+	last, movedAt := int64(-1), time.Now()
+	for {
+		h, err := CurrentHeight(ctx, client, rpcURL)
+		if err == nil && h >= target {
+			return nil
+		}
+		if err == nil && h > last {
+			last, movedAt = h, time.Now()
+		} else if time.Since(movedAt) >= stallAfter {
+			return fmt.Errorf("stuck at height %d of %d for %s (last error: %v)", last, target, stallAfter, err)
+		}
+		if err := Sleep(ctx, time.Second); err != nil {
 			return err
 		}
 	}
@@ -67,7 +88,7 @@ func DetectIdleOrHalt(ctx context.Context, client *http.Client, rpcURL string, i
 			if time.Since(lastProgressAt) >= haltAfter {
 				return fmt.Errorf("node unreachable for %s after height %d: %w", haltAfter, lastHeight, err)
 			}
-			if err := sleep(ctx, pollInterval); err != nil {
+			if err := Sleep(ctx, pollInterval); err != nil {
 				return err
 			}
 			continue
@@ -96,7 +117,7 @@ func DetectIdleOrHalt(ctx context.Context, client *http.Client, rpcURL string, i
 			return nil
 		}
 
-		if err := sleep(ctx, pollInterval); err != nil {
+		if err := Sleep(ctx, pollInterval); err != nil {
 			return err
 		}
 	}
@@ -163,7 +184,7 @@ func WaitForTxs(ctx context.Context, client *http.Client, rpcURL string, own TxS
 			return nil
 		}
 
-		if err := sleep(ctx, pollInterval); err != nil {
+		if err := Sleep(ctx, pollInterval); err != nil {
 			return err
 		}
 	}

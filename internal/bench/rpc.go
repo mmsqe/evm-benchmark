@@ -64,7 +64,7 @@ func postJSON(ctx context.Context, client *http.Client, url string, req, out any
 		resp, err := client.Do(httpReq)
 		if err == nil && resp.StatusCode == http.StatusTooManyRequests && attempt < rateLimitRetries {
 			resp.Body.Close()
-			if err := sleep(ctx, retryAfter(resp.Header.Get("Retry-After"))); err != nil {
+			if err := Sleep(ctx, retryAfter(resp.Header.Get("Retry-After"))); err != nil {
 				return err
 			}
 			continue
@@ -75,7 +75,7 @@ func postJSON(ctx context.Context, client *http.Client, url string, req, out any
 		}
 		if err != nil {
 			if failures++; failures <= failedRetries {
-				if err := sleep(ctx, retryBackoff); err != nil {
+				if err := Sleep(ctx, retryBackoff); err != nil {
 					return err
 				}
 				continue
@@ -225,6 +225,9 @@ type BroadcastStats struct {
 	// Failed counts transactions in requests the node never answered, retries
 	// included; whether it admitted them shows up in the blocks.
 	Failed int
+	// Throttled counts requests the node put off because its pool was full, for
+	// a Sender that reports them: any means the chain was behind the sender.
+	Throttled int
 	// Request latency: how long the node took to answer a send. Growing with
 	// the number of workers while the rate stays flat means the node answers
 	// one request at a time.
@@ -244,9 +247,10 @@ const SaturationFloor = 0.25
 
 // Undersaturated reports whether the chain kept pace with the sender, in which
 // case the rate is a lower bound on the chain rather than a measurement of it.
-// A pool that was never read says nothing either way.
+// A pool that was never read says nothing either way, and one that filled up
+// (Throttled) was behind however little of the load it can hold.
 func (b BroadcastStats) Undersaturated() bool {
-	return !b.PoolUnknown && b.Sent > 0 && float64(b.MaxPending) < SaturationFloor*float64(b.Sent)
+	return !b.PoolUnknown && b.Throttled == 0 && b.Sent > 0 && float64(b.MaxPending) < SaturationFloor*float64(b.Sent)
 }
 
 // Rate is transactions submitted per second.
@@ -266,11 +270,11 @@ var poolStallTimeout = 2 * time.Minute
 // transactions, which wait on nonces a paused sender may hold, and a pool that
 // has not drained for poolStallTimeout, which a node that never forwards some
 // transactions leaves behind (stalled is then set, and no sender waits again).
-func awaitPoolRoom(ctx context.Context, client *http.Client, rpcURL string, watermark int64, deepest *atomic.Int64, stalled *atomic.Bool) bool {
+func awaitPoolRoom(ctx context.Context, poolDepth func(context.Context) (int64, error), watermark int64, deepest *atomic.Int64, stalled *atomic.Bool) bool {
 	const backoff = 100 * time.Millisecond
 	lowest, since := int64(math.MaxInt64), time.Now()
 	for {
-		pending, _, err := TxPoolStatus(ctx, client, rpcURL)
+		pending, err := poolDepth(ctx)
 		if err != nil {
 			return true // a pool we cannot read cannot throttle us
 		}
@@ -290,9 +294,43 @@ func awaitPoolRoom(ctx context.Context, client *http.Client, rpcURL string, wate
 			fmt.Printf("[bench] pool stuck at %d pending for %s: sending the rest without waiting\n", pending, poolStallTimeout)
 			return true
 		}
-		if sleep(ctx, backoff) != nil {
+		if Sleep(ctx, backoff) != nil {
 			return false
 		}
+	}
+}
+
+// Sender is how a broadcast submits one request's worth of load and reads the
+// pool behind it. rpcSender is the JSON-RPC one; a chain with its own ingress
+// supplies another to BroadcastRequests.
+type Sender[T any] struct {
+	// Size is how many transactions a request carries.
+	Size func(req T) int
+	// Send submits a request of the worker'th stream and returns the node's
+	// message for each transaction it refused.
+	Send func(ctx context.Context, worker int, req T) (refused []string, err error)
+	// PoolDepth reads how many pooled transactions are executable; nil when the
+	// chain has no way to tell.
+	PoolDepth func(ctx context.Context) (int64, error)
+}
+
+// rpcSender submits raw transactions with eth_sendRawTransaction.
+func rpcSender(client *http.Client, rpcURL string) Sender[[]string] {
+	return Sender[[]string]{
+		Size: func(txs []string) int { return len(txs) },
+		Send: func(ctx context.Context, _ int, txs []string) ([]string, error) {
+			// One transaction keeps the plain request, so a node that does not
+			// implement JSON-RPC batches still works.
+			if len(txs) == 1 {
+				var hash string
+				return nil, JSONRPCCall(ctx, client, rpcURL, "eth_sendRawTransaction", txs, &hash)
+			}
+			return sendRawTxBatch(ctx, client, rpcURL, txs)
+		},
+		PoolDepth: func(ctx context.Context) (int64, error) {
+			pending, _, err := TxPoolStatus(ctx, client, rpcURL)
+			return pending, err
+		},
 	}
 }
 
@@ -313,7 +351,7 @@ func BroadcastRawTxs(ctx context.Context, client *http.Client, rpcURL string, tx
 	for w := range queues {
 		queues[w] = shared
 	}
-	return broadcast(ctx, client, rpcURL, queues, len(txs), opts)
+	return broadcast(ctx, rpcSender(client, rpcURL), queues, len(txs), opts)
 }
 
 // BroadcastStreams sends each stream in order: a worker owns whole streams and
@@ -334,7 +372,23 @@ func BroadcastStreams(ctx context.Context, client *http.Client, rpcURL string, s
 		total += len(mine)
 		queues[w] = chunk(mine, opts.BatchSize)
 	}
-	return broadcast(ctx, client, rpcURL, queues, total, opts)
+	return broadcast(ctx, rpcSender(client, rpcURL), queues, total, opts)
+}
+
+// BroadcastRequests is BroadcastStreams for load that is not JSON-RPC: each
+// stream's ready-made requests go through s in order, a worker per stream.
+func BroadcastRequests[T any](ctx context.Context, s Sender[T], streams [][]T, watermark int64) BroadcastStats {
+	queues := make([]chan T, len(streams))
+	total := 0
+	for w, stream := range streams {
+		queues[w] = make(chan T, len(stream))
+		for _, req := range stream {
+			total += s.Size(req)
+			queues[w] <- req
+		}
+		close(queues[w])
+	}
+	return broadcast(ctx, s, queues, total, BroadcastOptions{Watermark: watermark}.withDefaults())
 }
 
 // chunk queues txs as batches of at most size, closed once all are queued.
@@ -359,8 +413,8 @@ func (o BroadcastOptions) withDefaults() BroadcastOptions {
 	return o
 }
 
-// broadcast runs one worker per queue, each sending its queue's batches.
-func broadcast(ctx context.Context, client *http.Client, rpcURL string, queues []chan []string, total int, opts BroadcastOptions) BroadcastStats {
+// broadcast runs one worker per queue, each sending its queue's requests.
+func broadcast[T any](ctx context.Context, s Sender[T], queues []chan T, total int, opts BroadcastOptions) BroadcastStats {
 	// Polling the pool before every transaction doubles the RPC cost of a send.
 	// When the watermark cannot be reached by this load it can never pause, so
 	// sample it periodically for the diagnostic instead of gating on it.
@@ -382,38 +436,30 @@ func broadcast(ctx context.Context, client *http.Client, rpcURL string, queues [
 		latencies []time.Duration
 	)
 	var wg sync.WaitGroup
-	for _, queue := range queues {
+	for worker, queue := range queues {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			sincePoll := 0
-			for chunk := range queue {
+			for req := range queue {
 				if ctx.Err() != nil {
 					return
 				}
-				sincePoll += len(chunk)
-				if sincePoll >= pollEvery {
+				size := s.Size(req)
+				sincePoll += size
+				if s.PoolDepth != nil && sincePoll >= pollEvery {
 					sincePoll = 0
-					if !awaitPoolRoom(ctx, client, rpcURL, opts.Watermark, &maxPending, &stalled) {
+					if !awaitPoolRoom(ctx, s.PoolDepth, opts.Watermark, &maxPending, &stalled) {
 						return
 					}
 				}
 
-				// batchSize 1 keeps the plain single-request path, so a node
-				// that does not implement JSON-RPC batches still works.
-				var refused []string
-				var err error
 				sentAt := time.Now()
-				if len(chunk) == 1 {
-					var hash string
-					err = JSONRPCCall(ctx, client, rpcURL, "eth_sendRawTransaction", chunk, &hash)
-				} else {
-					refused, err = sendRawTxBatch(ctx, client, rpcURL, chunk)
-				}
+				refused, err := s.Send(ctx, worker, req)
 				mu.Lock()
 				latencies = append(latencies, time.Since(sentAt))
 				if err != nil {
-					failed += len(chunk)
+					failed += size
 				}
 				for _, msg := range refused {
 					reasons[numbers.ReplaceAllString(msg, "N")]++

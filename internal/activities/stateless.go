@@ -150,7 +150,11 @@ func (a *Activity) GenerateTxs(ctx context.Context, req messages.GenerateTxsRequ
 	// A family may generate its own transactions (Tempo's native 0x76
 	// envelope); otherwise fall through to the shared legacy signer.
 	if producer, ok := chain.(txProducer); ok && producer.ProducesTxs(req.Spec) {
+		// A producer reports no progress, so the activity is kept alive while
+		// it works: signing time grows with the load.
+		stop := heartbeatEvery(ctx, 15*time.Second)
 		count, prodErr := producer.ProduceTxs(ctx, req.Spec, req.Target, txPath)
+		stop()
 		if prodErr != nil {
 			return 0, prodErr
 		}
@@ -317,10 +321,14 @@ func (a *Activity) RunNode(ctx context.Context, req messages.RunNodeRequest) (me
 		return messages.NodeRunResult{GlobalSeq: target.GlobalSeq}, nil
 	}
 
-	txPath := filepath.Join(spec.DataDir, "txs", fmt.Sprintf("%d.json", target.GlobalSeq))
+	// A runtime that sends its own load reads it in its own format.
+	sender, _ := chain.(loadSender)
 	var txs []string
-	if err := readJSON(txPath, &txs); err != nil {
-		return messages.NodeRunResult{}, fmt.Errorf("load node txs: %w", err)
+	if sender == nil {
+		txPath := filepath.Join(spec.DataDir, "txs", fmt.Sprintf("%d.json", target.GlobalSeq))
+		if err := readJSON(txPath, &txs); err != nil {
+			return messages.NodeRunResult{}, fmt.Errorf("load node txs: %w", err)
+		}
 	}
 
 	if err := chain.Validate(spec); err != nil {
@@ -393,7 +401,7 @@ func (a *Activity) RunNode(ctx context.Context, req messages.RunNodeRequest) (me
 		rpcURL = spec.RemoteRPCURL
 	}
 
-	res, err := doRun(ctx, client, spec, target, rpcURL, txs)
+	res, err := doRun(ctx, client, spec, target, rpcURL, txs, sender)
 	if reporter, ok := chain.(metricsReporter); ok && err == nil && spec.StartNode {
 		err = reportNodeMetrics(ctx, client, reporter, spec, target, res.StatsFile)
 	}
@@ -431,6 +439,29 @@ func startLocalNode(ctx context.Context, argv []string, dir, logPath string) (co
 	return ctx, func() { stopRun(nil); <-exited; logFile.Close() }, nil
 }
 
+// heartbeatEvery records an activity heartbeat every interval until the
+// returned stop is called. Outside an activity, as when a test calls one
+// directly, there is nothing to keep alive.
+func heartbeatEvery(ctx context.Context, interval time.Duration) (stop func()) {
+	if !activity.IsActivity(ctx) {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(interval)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-tick.C:
+				activity.RecordHeartbeat(ctx)
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
 // withCause appends to err why ctx was canceled, such as the node's exit and the
 // end of its log. A live context, or one canceled without a cause, adds nothing.
 func withCause(ctx context.Context, err error) error {
@@ -447,6 +478,7 @@ func doRun(
 	target messages.NodeTarget,
 	rpcURL string,
 	txs []string,
+	sender loadSender,
 ) (messages.NodeRunResult, error) {
 	logger := activity.GetLogger(ctx)
 
@@ -486,17 +518,36 @@ func doRun(
 		}
 	}
 
-	// A shared chain carries everyone's transactions: count only ours, by
-	// hash, from the block the run started at. Remote runs are Tempo only.
+	pollInterval := time.Duration(spec.IdlePollIntervalSeconds) * time.Second
+	haltAfter := time.Duration(spec.ChainHaltIntervalSeconds) * time.Second
+	var load nodeLoad
+	if sender != nil {
+		var err error
+		if load, err = sender.PrepareLoad(ctx, client, spec, target); err != nil {
+			return messages.NodeRunResult{}, fmt.Errorf("prepare load: %w", err)
+		}
+		// Let the preparation's own transactions land before the load's start
+		// height is read.
+		if err := bench.DetectIdleOrHalt(ctx, client, rpcURL, spec.NumIdle, pollInterval, haltAfter); err != nil {
+			return messages.NodeRunResult{}, fmt.Errorf("wait for prepared chain: %w", err)
+		}
+	}
+
+	// Blocks from before the load are not the run's: a shared chain's, or the
+	// ones PrepareLoad filled. A shared chain also carries everyone else's
+	// transactions, so only ours are counted, by hash. Remote runs are Tempo
+	// only.
 	shared := spec.RemoteRPCURL != ""
 	statsFrom := int64(2)
 	var own bench.TxSet
-	if shared {
+	if shared || load != nil {
 		head, err := bench.CurrentHeight(ctx, client, rpcURL)
 		if err != nil {
 			return messages.NodeRunResult{}, fmt.Errorf("start height: %w", err)
 		}
 		statsFrom = head + 1
+	}
+	if shared {
 		own = bench.NewTxSet(txs, tempotx.Hash)
 	}
 
@@ -506,7 +557,12 @@ func doRun(
 		Watermark:   spec.BroadcastPendingWatermark,
 	}
 	var sendStats bench.BroadcastStats
-	if shared {
+	if load != nil {
+		var err error
+		if sendStats, err = load.Send(ctx, opts.Watermark); err != nil {
+			return messages.NodeRunResult{}, fmt.Errorf("send load: %w", err)
+		}
+	} else if shared {
 		// A node that is not the block producer must see each account's
 		// nonces in order (see BroadcastStreams). The file holds each
 		// account's transactions contiguously.
@@ -528,9 +584,12 @@ func doRun(
 		"failed", sendStats.Failed,
 		"req_p50", sendStats.ReqP50,
 	)
+	if load != nil {
+		if err := load.Settle(ctx, sendStats); err != nil {
+			return messages.NodeRunResult{}, fmt.Errorf("wait for the load to be served: %w", err)
+		}
+	}
 
-	pollInterval := time.Duration(spec.IdlePollIntervalSeconds) * time.Second
-	haltAfter := time.Duration(spec.ChainHaltIntervalSeconds) * time.Second
 	if shared {
 		if err := bench.WaitForTxs(ctx, client, rpcURL, own, statsFrom, spec.NumIdle, pollInterval, haltAfter); err != nil {
 			return messages.NodeRunResult{}, fmt.Errorf("wait for own txs: %w", err)
@@ -563,7 +622,7 @@ func doRun(
 			"node", target.GlobalSeq, "max_pending", sendStats.MaxPending, "sent", sendStats.Sent)
 	}
 
-	stats, err := bench.DumpBlockStats(ctx, w, client, rpcURL, statsFrom, end, len(txs), sendEnd, own)
+	stats, err := bench.DumpBlockStats(ctx, w, client, rpcURL, statsFrom, end, sendStats.Sent, sendEnd, own)
 	// Flushed either way: a dump cut short still leaves the send summary.
 	if err := errors.Join(err, w.Flush()); err != nil {
 		return messages.NodeRunResult{}, fmt.Errorf("dump block stats: %w", err)
@@ -574,7 +633,7 @@ func doRun(
 			"node", target.GlobalSeq,
 			"active_seconds", stats.ActiveSeconds,
 			"full_seconds", stats.FullSeconds,
-			"txs_sent", len(txs),
+			"txs_sent", sendStats.Sent,
 		)
 	}
 
@@ -592,7 +651,7 @@ func doRun(
 
 	return messages.NodeRunResult{
 		GlobalSeq:     target.GlobalSeq,
-		TxsSent:       len(txs),
+		TxsSent:       sendStats.Sent,
 		IncludedTxs:   stats.IncludedTxs,
 		SustainedTPS:  stats.SustainedTPS,
 		FullSecondTPS: stats.FullSecondTPS,
@@ -627,6 +686,10 @@ func writeSendSummary(w io.Writer, sendStats bench.BroadcastStats, requestTimeou
 	for _, msg := range reasons {
 		fmt.Fprintf(w, "send_reject count=%d reason=%q\n", sendStats.RejectReasons[msg], msg)
 	}
+	if sendStats.Throttled > 0 {
+		fmt.Fprintf(w, "send_throttled requests=%d: the node's pool was full, so the chain set the pace, not the sender\n",
+			sendStats.Throttled)
+	}
 	if sendStats.PoolStalled {
 		fmt.Fprint(w,
 			"send_warning the pool stopped draining above the watermark, so the rest was sent without waiting: "+
@@ -659,22 +722,9 @@ func reportNodeMetrics(
 	target messages.NodeTarget,
 	statsPath string,
 ) error {
-	metricsURL := reporter.MetricsURL(spec, target.GlobalSeq)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metricsURL, nil)
+	metrics, err := scrapeMetricsText(ctx, client, reporter.MetricsURL(spec, target.GlobalSeq))
 	if err != nil {
 		return err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("scrape metrics %s: %w", metricsURL, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("scrape metrics %s: %s", metricsURL, resp.Status)
-	}
-	metrics, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("scrape metrics %s: %w", metricsURL, err)
 	}
 	lines, err := reporter.SummarizeMetrics(metrics)
 	if err != nil {
@@ -709,6 +759,36 @@ func reportNodeMetrics(
 		}
 	}
 	return nil
+}
+
+// scrapeMetricsText fetches a Prometheus endpoint's text exposition.
+func scrapeMetricsText(ctx context.Context, client *http.Client, metricsURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metricsURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("scrape metrics %s: %w", metricsURL, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("scrape metrics %s: %s", metricsURL, resp.Status)
+	}
+	metrics, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("scrape metrics %s: %w", metricsURL, err)
+	}
+	return metrics, nil
+}
+
+// scrapeMetrics is scrapeMetricsText parsed into its unlabelled samples.
+func scrapeMetrics(ctx context.Context, client *http.Client, metricsURL string) (map[string]float64, error) {
+	text, err := scrapeMetricsText(ctx, client, metricsURL)
+	if err != nil {
+		return nil, err
+	}
+	return parsePrometheusText(text), nil
 }
 
 func writeJSON(path string, value any) error {

@@ -419,6 +419,52 @@ conflicts are each sender's own nonce sequence.
 `go test ./internal/activities -run Reth` covers the generated devnet and
 needs no reth binary.
 
+## Commonware Mode
+
+Benchmarks the EVM example in
+[commonwarexyz/monorepo](https://github.com/commonwarexyz/monorepo)
+(`examples/evm`, on the `cl/examples-evm` branch): evm2 over QMDB state, behind
+Falcon-512 Simplex consensus. Its transactions are a custom Falcon-512 type, so
+the example's own load generator signs the load and the benchmark replays the
+signed requests to the validators' `/txs` ingress. The benchmark's one node is
+the whole cluster: the validators, the indexer and the JSON-RPC server the
+indexer feeds, which blocks are read from once it catches up.
+
+It needs the example's three binaries (`cargo build --release -p commonware-evm`,
+Rust 1.100 or newer) and the `temporal` CLI:
+
+```bash
+scripts/run-benchmark.sh --mode commonware run
+```
+
+`examples/config.commonware.jsonnet` explains each setting. Each process logs
+to `<data_dir>/devnet/node0/<role>.log`, beside its own launcher.
+
+### Throughput
+
+Execution does not bound the rate. A block is packed by gas limit, 24,000 per
+transfer, so commonware's default 300M holds 12,500; at the example's 3e9 the
+16 MiB block body caps it at about 23,000. On macOS, disk sync sets the block
+rate: consensus syncs at every step, each a full flush, which holds the chain
+near 3.5 blocks a second, about 80,000 transfers/s. With `data_dir` on a RAM
+disk at `/Volumes/commonware-benchmark/data` (a path `stop` still recognises)
+it reaches about 120,000, bounded then by every validator verifying each
+block's signatures. The chain starts at two to three times the rate it
+sustains, so size the load for ten whole seconds or more.
+
+### Constraints
+
+- `validators` must be 1 and `fullnodes` 0; `commonware_validators` sizes the
+  cluster.
+- The workloads are the load generator's: `tx_type`, the transfer gas settings
+  and `hot_recipient_percent` are unused.
+- There is no `txpool_status`, so the starter prints `pending=-1`.
+- `txs_reverted` in `engine_summary` should be 0: a reverted transaction counts
+  in the rate without having done its work.
+- There is no docker runner.
+
+`go test ./internal/activities -run Commonware` needs none of the binaries.
+
 ## Comparing chains
 
 Run the examples one at a time on the same host:

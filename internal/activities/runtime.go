@@ -3,18 +3,21 @@ package activities
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 
+	"github.com/mmsqe/evm-benchmark/internal/bench"
 	"github.com/mmsqe/evm-benchmark/internal/messages"
 )
 
 // Chain families supported by the benchmark. The family selects how a network
 // is bootstrapped and launched; the load path (internal/bench) is shared.
 const (
-	FamilyCosmos  = "cosmos"
-	FamilyTempo   = "tempo"
-	FamilyAllegro = "allegro"
-	FamilyReth    = "reth"
+	FamilyCosmos     = "cosmos"
+	FamilyTempo      = "tempo"
+	FamilyAllegro    = "allegro"
+	FamilyReth       = "reth"
+	FamilyCommonware = "commonware"
 )
 
 // ChainRuntime abstracts everything that differs between chain families:
@@ -69,6 +72,28 @@ type txProducer interface {
 	ProduceTxs(ctx context.Context, spec messages.BenchmarkSpec, target messages.NodeTarget, txPath string) (count int, err error)
 }
 
+// loadSender is implemented by runtimes whose nodes do not take load as
+// eth_sendRawTransaction: the node's load is whatever ProduceTxs wrote, and the
+// runtime submits it itself.
+type loadSender interface {
+	// PrepareLoad readies the running chain for the node's load, such as
+	// funding its senders, and returns the load ready to send. What it puts
+	// on chain is kept out of the run's stats.
+	PrepareLoad(ctx context.Context, client *http.Client, spec messages.BenchmarkSpec, target messages.NodeTarget) (nodeLoad, error)
+}
+
+// nodeLoad is a node's load, on a chain prepared for it.
+type nodeLoad interface {
+	// Send submits the load, pausing above watermark pending transactions as
+	// bench.BroadcastOptions describes.
+	Send(ctx context.Context, watermark int64) (bench.BroadcastStats, error)
+
+	// Settle returns once the node's JSON-RPC serves the blocks the load went
+	// into. An endpoint that trails its chain would otherwise show the idle
+	// check that follows blocks from before the load.
+	Settle(ctx context.Context, sent bench.BroadcastStats) error
+}
+
 // metricsReporter is implemented by runtimes whose nodes serve Prometheus
 // metrics: at the end of a run RunNode saves them beside the node's block stats
 // and appends their summary to the stats log.
@@ -92,6 +117,8 @@ func resolveRuntime(spec messages.BenchmarkSpec) (ChainRuntime, error) {
 		return allegroRuntime{}, nil
 	case FamilyReth:
 		return rethRuntime{}, nil
+	case FamilyCommonware:
+		return commonwareRuntime{}, nil
 	default:
 		return nil, fmt.Errorf("unknown chain_family %q", family)
 	}

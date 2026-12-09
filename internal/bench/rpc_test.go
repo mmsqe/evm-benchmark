@@ -162,7 +162,7 @@ func TestWatermarkIgnoresQueued(t *testing.T) {
 	defer cancel()
 	var deepest atomic.Int64
 	var stalled atomic.Bool
-	if !awaitPoolRoom(ctx, srv.Client(), srv.URL, 100, &deepest, &stalled) {
+	if !awaitPoolRoom(ctx, rpcSender(srv.Client(), srv.URL).PoolDepth, 100, &deepest, &stalled) {
 		t.Fatal("paused on queued transactions: a sender holding their missing nonces would never resume")
 	}
 	if deepest.Load() != 16 {
@@ -185,11 +185,11 @@ func TestWatermarkGivesUpOnStuckPool(t *testing.T) {
 	defer cancel()
 	var deepest atomic.Int64
 	var stalled atomic.Bool
-	if !awaitPoolRoom(ctx, srv.Client(), srv.URL, 3000, &deepest, &stalled) || !stalled.Load() {
+	if !awaitPoolRoom(ctx, rpcSender(srv.Client(), srv.URL).PoolDepth, 3000, &deepest, &stalled) || !stalled.Load() {
 		t.Fatal("kept waiting on a pool stuck above the watermark")
 	}
 	start := time.Now()
-	awaitPoolRoom(ctx, srv.Client(), srv.URL, 3000, &deepest, &stalled)
+	awaitPoolRoom(ctx, rpcSender(srv.Client(), srv.URL).PoolDepth, 3000, &deepest, &stalled)
 	if time.Since(start) > 100*time.Millisecond {
 		t.Error("waited again after the pool was found stuck")
 	}
@@ -317,6 +317,52 @@ func TestBroadcastStreamsKeepsEachStreamInOrder(t *testing.T) {
 		for i, n := range nonces {
 			if n != i {
 				t.Fatalf("account %s: nonce %d arrived in position %d", account, n, i)
+			}
+		}
+	}
+}
+
+// TestBroadcastRequestsSendsEachStreamInOrder pins the sender for load that is
+// not JSON-RPC: a worker per stream, each request counted by the transactions
+// it carries, and a chain with no pool to read reported as such.
+func TestBroadcastRequestsSendsEachStreamInOrder(t *testing.T) {
+	type request struct{ stream, seq, txs int }
+	var mu sync.Mutex
+	arrived := map[int][]int{}
+	sender := Sender[request]{
+		Size: func(r request) int { return r.txs },
+		Send: func(_ context.Context, worker int, r request) ([]string, error) {
+			if worker != r.stream {
+				t.Errorf("stream %d's request sent by worker %d", r.stream, worker)
+			}
+			mu.Lock()
+			arrived[r.stream] = append(arrived[r.stream], r.seq)
+			mu.Unlock()
+			if r.seq == 0 {
+				return []string{"nonce 7 too low"}, nil // one refusal per stream
+			}
+			return nil, nil
+		},
+	}
+	streams := make([][]request, 4)
+	for s := range streams {
+		for seq := range 25 {
+			streams[s] = append(streams[s], request{stream: s, seq: seq, txs: 10})
+		}
+	}
+	stats := BroadcastRequests(context.Background(), sender, streams, -1)
+
+	if stats.Sent != 1000 || stats.Rejected != 4 || stats.RejectReasons["nonce N too low"] != 4 {
+		t.Errorf("sent %d, rejected %d (%v); want 1000 sent and 4 refusals under one reason",
+			stats.Sent, stats.Rejected, stats.RejectReasons)
+	}
+	if !stats.PoolUnknown {
+		t.Error("a sender without PoolDepth must report the pool as unknown")
+	}
+	for s, seqs := range arrived {
+		for i, seq := range seqs {
+			if seq != i {
+				t.Fatalf("stream %d: request %d arrived in position %d", s, seq, i)
 			}
 		}
 	}

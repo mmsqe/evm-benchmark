@@ -136,3 +136,28 @@ func TestDumpBlockStatsCountsOnlyOwn(t *testing.T) {
 		t.Errorf("unexpected summary:\n%s", out.String())
 	}
 }
+
+// TestWaitForCatchUp: an endpoint behind its chain is waited for as long as it
+// keeps moving, and given up on once it stops short.
+func TestWaitForCatchUp(t *testing.T) {
+	var mu sync.Mutex
+	head, limit := int64(0), int64(5)
+	srv := fakeRPC(t, func(method string, _ json.RawMessage) (any, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		if head < limit {
+			head++
+		}
+		return fmt.Sprintf("0x%x", head), ""
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := WaitForCatchUp(ctx, srv.Client(), srv.URL, 3, time.Minute); err != nil {
+		t.Fatalf("an endpoint that reaches the target must not fail: %v", err)
+	}
+	err := WaitForCatchUp(ctx, srv.Client(), srv.URL, 9, 1500*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "stuck at height 5 of 9") {
+		t.Errorf("an endpoint stuck below the target returned %v", err)
+	}
+}

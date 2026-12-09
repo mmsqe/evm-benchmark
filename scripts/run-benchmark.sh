@@ -20,7 +20,7 @@ Commands:
   run        Stop runtime + prepare + start temporal + run worker/starter
 
 Options:
-  --mode <docker|local|tempo|tempo-docker|tempo-remote|allegro|reth>
+  --mode <docker|local|tempo|tempo-docker|tempo-remote|allegro|reth|commonware>
                           Runner mode (default: docker). "tempo" benchmarks a
                           Tempo devnet locally; "tempo-docker" runs the Tempo
                           validators as containers via docker compose (needs
@@ -30,7 +30,9 @@ Options:
                           TEMPO_BENCH_MNEMONIC, no tempo binaries);
                           "allegro" benchmarks an Allegro devnet locally (needs
                           allegro and allegro-xtask); "reth" benchmarks a reth
-                          dev producer locally (needs reth).
+                          dev producer locally (needs reth); "commonware"
+                          benchmarks commonware's EVM example cluster locally
+                          (needs its three commonware-evm binaries).
   --config <path>         Config file path
   --data-root <path>      Root path used by benchctl gen
   --chain-config <name>   CHAIN_CONFIG value (default: evmd)
@@ -125,9 +127,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 case "$MODE" in
-  docker|local|tempo|tempo-docker|tempo-remote|allegro|reth) ;;
+  docker|local|tempo|tempo-docker|tempo-remote|allegro|reth|commonware) ;;
   *)
-    echo "Invalid --mode: $MODE (expected docker, local, tempo, tempo-docker, tempo-remote, allegro or reth)"
+    echo "Invalid --mode: $MODE (expected docker, local, tempo, tempo-docker, tempo-remote, allegro, reth or commonware)"
     exit 1
     ;;
 esac
@@ -140,6 +142,7 @@ if [[ -z "$CONFIG" ]]; then
     tempo-remote) CONFIG="./examples/config.tempo.moderato.jsonnet" ;;
     allegro) CONFIG="./examples/config.allegro.jsonnet" ;;
     reth)   CONFIG="./examples/config.reth.jsonnet" ;;
+    commonware) CONFIG="./examples/config.commonware.jsonnet" ;;
     *)      CONFIG="./examples/config.local.jsonnet" ;;
   esac
 fi
@@ -153,13 +156,14 @@ if [[ -z "$DATA_ROOT" ]]; then
     tempo-remote) DATA_ROOT="/tmp/tempo-remote-benchmark/data" ;;
     allegro) DATA_ROOT="/tmp/allegro-benchmark/data" ;;
     reth)   DATA_ROOT="/tmp/reth-benchmark/data" ;;
+    commonware) DATA_ROOT="/tmp/commonware-benchmark/data" ;;
     *)      DATA_ROOT="/private/tmp/evm-benchmark-local/data" ;;
   esac
 fi
 
 # Chain profiles are cosmos-only; exporting one would override the tempo /
 # allegro / reth config.
-if [[ "$MODE" == tempo* || "$MODE" == allegro || "$MODE" == reth ]]; then
+if [[ "$MODE" == tempo* || "$MODE" == allegro || "$MODE" == reth || "$MODE" == commonware ]]; then
   unset CHAIN_CONFIG
 else
   export CHAIN_CONFIG
@@ -243,6 +247,7 @@ run_clean() {
     tempo-remote) rm -rf /tmp/tempo-remote-benchmark ;;
     allegro) rm -rf /tmp/allegro-benchmark ;;
     reth) rm -rf /tmp/reth-benchmark ;;
+    commonware) rm -rf /tmp/commonware-benchmark ;;
   esac
 }
 
@@ -331,6 +336,8 @@ stop_nodes() {
       terminate_matching_processes "reth node --chain ./genesis.json --datadir ." 8
       terminate_matching_processes "reth-benchmark/data/devnet/node[0-9]*/run.sh" 2
       ;;
+    # The launcher and every role it started name the devnet dir.
+    commonware) terminate_matching_processes "commonware-benchmark/data/devnet" 8 ;;
   esac
 }
 
