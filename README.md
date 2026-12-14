@@ -550,6 +550,13 @@ When enabled, these values are sourced from jsonnet and applied automatically:
 - `denom` (`evm_denom`)
 - `evm_chain_id`
 
+### mantrachaind
+
+```bash
+scripts/run-benchmark.sh --mode local --chain-config mantrachaind \
+  --config examples/config.mantrachaind.jsonnet run
+```
+
 ## Notes
 
 - `scripts/run-benchmark.sh build-evmd` compiles `evmd` in Docker via `docker/evmd.Dockerfile`.

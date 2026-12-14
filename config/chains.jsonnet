@@ -59,6 +59,7 @@
     },
     evm: {
       params: {
+        evm_denom: 'amantra',
         active_static_precompiles: [
           '0x0000000000000000000000000000000000000a01',
         ],

@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
-FROM golang:1.25-alpine AS evmd-builder
+FROM golang:1.26-alpine AS evmd-builder
+ENV GOTOOLCHAIN=auto
 
 WORKDIR /src
 RUN apk add --no-cache curl make git libc-dev bash build-base linux-headers eudev-dev
