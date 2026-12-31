@@ -582,6 +582,7 @@ func doRun(
 		"max_pending", sendStats.MaxPending,
 		"rejected", sendStats.Rejected,
 		"failed", sendStats.Failed,
+		"rate_limited", sendStats.RateLimited,
 		"req_p50", sendStats.ReqP50,
 	)
 	if load != nil {
@@ -671,9 +672,9 @@ func doRun(
 // execution.
 func writeSendSummary(w io.Writer, sendStats bench.BroadcastStats, requestTimeoutSeconds int) {
 	fmt.Fprintf(w,
-		"send_summary sent=%d seconds=%.2f rate=%.0f max_pending=%d rejected=%d failed=%d req_p50=%.2fs req_p95=%.2fs req_max=%.2fs\n",
+		"send_summary sent=%d seconds=%.2f rate=%.0f max_pending=%d rejected=%d failed=%d rate_limited=%d req_p50=%.2fs req_p95=%.2fs req_max=%.2fs\n",
 		sendStats.Sent, sendStats.Duration.Seconds(), sendStats.Rate(), sendStats.MaxPending,
-		sendStats.Rejected, sendStats.Failed, sendStats.ReqP50.Seconds(), sendStats.ReqP95.Seconds(),
+		sendStats.Rejected, sendStats.Failed, sendStats.RateLimited, sendStats.ReqP50.Seconds(), sendStats.ReqP95.Seconds(),
 		sendStats.ReqMax.Seconds())
 	if sendStats.Failed > 0 {
 		fmt.Fprintf(w,

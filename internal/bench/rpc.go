@@ -2,6 +2,7 @@ package bench
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -225,6 +226,9 @@ type BroadcastStats struct {
 	// Failed counts transactions in requests the node never answered, retries
 	// included; whether it admitted them shows up in the blocks.
 	Failed int
+	// RateLimited counts HTTP 429 replies: any means the gateway, not the
+	// chain, held the sender back.
+	RateLimited int
 	// Throttled counts requests the node put off because its pool was full, for
 	// a Sender that reports them: any means the chain was behind the sender.
 	Throttled int
@@ -351,7 +355,7 @@ func BroadcastRawTxs(ctx context.Context, client *http.Client, rpcURL string, tx
 	for w := range queues {
 		queues[w] = shared
 	}
-	return broadcast(ctx, rpcSender(client, rpcURL), queues, len(txs), opts)
+	return broadcastRPC(ctx, client, rpcURL, queues, len(txs), opts)
 }
 
 // BroadcastStreams sends each stream in order: a worker owns whole streams and
@@ -372,7 +376,30 @@ func BroadcastStreams(ctx context.Context, client *http.Client, rpcURL string, s
 		total += len(mine)
 		queues[w] = chunk(mine, opts.BatchSize)
 	}
-	return broadcast(ctx, rpcSender(client, rpcURL), queues, total, opts)
+	return broadcastRPC(ctx, client, rpcURL, queues, total, opts)
+}
+
+// broadcastRPC is broadcast over JSON-RPC, counting the 429s it waits out.
+func broadcastRPC(ctx context.Context, client *http.Client, rpcURL string, queues []chan []string, total int, opts BroadcastOptions) BroadcastStats {
+	counter := &rateLimitCounter{RoundTripper: cmp.Or(client.Transport, http.DefaultTransport)}
+	counted := *client
+	counted.Transport = counter
+	stats := broadcast(ctx, rpcSender(&counted, rpcURL), queues, total, opts)
+	stats.RateLimited = int(counter.seen.Load())
+	return stats
+}
+
+type rateLimitCounter struct {
+	http.RoundTripper
+	seen atomic.Int64
+}
+
+func (c *rateLimitCounter) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.RoundTripper.RoundTrip(req)
+	if err == nil && resp.StatusCode == http.StatusTooManyRequests {
+		c.seen.Add(1)
+	}
+	return resp, err
 }
 
 // BroadcastRequests is BroadcastStreams for load that is not JSON-RPC: each

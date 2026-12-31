@@ -75,6 +75,12 @@ func TestPostRPCWaitsOutRateLimit(t *testing.T) {
 	if h != 16 || calls.Load() != 3 {
 		t.Errorf("height=%d after %d requests, want 16 after 3", h, calls.Load())
 	}
+
+	calls.Store(0)
+	stats := BroadcastRawTxs(context.Background(), srv.Client(), srv.URL, []string{"0x01"}, BroadcastOptions{Watermark: -1})
+	if stats.RateLimited != 2 || stats.Failed != 0 {
+		t.Errorf("rate limited %d, failed %d; want 2 and 0", stats.RateLimited, stats.Failed)
+	}
 }
 
 // TestDecodeErrorNamesHTTPStatus: a public gateway refuses an oversized batch

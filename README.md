@@ -230,8 +230,9 @@ scripts/run-benchmark.sh --mode tempo-remote run   # examples/config.tempo.moder
 - Senders left stuck in the node's pool block the next run at prepare;
   `go run ./cmd/unstick -config <config>` clears them.
 - `send_summary` reports request latency (`req_p50`, `req_p95`) and `failed`
-  requests. A node that admits transactions at a fixed rate answers slower the
-  more workers you add: raise `broadcast_request_timeout_seconds` with them.
+  and `rate_limited` requests. A node that admits transactions at a fixed rate
+  answers slower the more workers you add: raise
+  `broadcast_request_timeout_seconds` with them.
 
 The public endpoint rate-limits (HTTP 429, waited out), caps batches (5
 `eth_sendRawTransaction` pass, 10 do not) and hides `txpool_status`. The rate
