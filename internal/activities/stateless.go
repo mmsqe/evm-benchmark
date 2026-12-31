@@ -556,6 +556,8 @@ func doRun(
 		BatchSize:   spec.BroadcastBatchSize,
 		Watermark:   spec.BroadcastPendingWatermark,
 	}
+	// No transaction was signed later than this, so all are valid by then.
+	validFrom := time.Now().Add(time.Duration(spec.TempoValidAfterSeconds) * time.Second)
 	var sendStats bench.BroadcastStats
 	if load != nil {
 		var err error
@@ -591,6 +593,10 @@ func doRun(
 		}
 	}
 
+	// Blocks hold none of the load until then, which would read as idle.
+	if err := bench.Sleep(ctx, time.Until(validFrom)); err != nil {
+		return messages.NodeRunResult{}, err
+	}
 	if shared {
 		if err := bench.WaitForTxs(ctx, client, rpcURL, own, statsFrom, spec.NumIdle, pollInterval, haltAfter); err != nil {
 			return messages.NodeRunResult{}, fmt.Errorf("wait for own txs: %w", err)

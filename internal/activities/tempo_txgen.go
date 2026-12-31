@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -74,6 +75,10 @@ func generateTempoNativeTxs(ctx context.Context, spec messages.BenchmarkSpec, ta
 		batchCalls = 4
 	}
 	lanes := tempoNonceLanes(spec)
+	var validAfter uint64
+	if spec.TempoValidAfterSeconds > 0 {
+		validAfter = uint64(time.Now().Unix()) + uint64(spec.TempoValidAfterSeconds)
+	}
 
 	// Gas is always paid in the genesis fee token: a custom transfer target is
 	// not necessarily a valid or funded fee token.
@@ -138,6 +143,7 @@ func generateTempoNativeTxs(ctx context.Context, spec messages.BenchmarkSpec, ta
 				GasLimit:             spec.ERC20TransferGas,
 				NonceKey:             uint64(spec.TempoNonceKey) + uint64(lane),
 				Nonce:                laneNonce[lane],
+				ValidAfter:           validAfter,
 				FeeToken:             tempotx.FeeToken,
 				Calls:                buildTempoCalls(shape, i, token, r, batchCalls),
 			}

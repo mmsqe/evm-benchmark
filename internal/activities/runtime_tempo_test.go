@@ -6,9 +6,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
+	"github.com/ethereum/go-ethereum/rlp"
 	"github.com/mmsqe/evm-benchmark/internal/keygen"
 	"github.com/mmsqe/evm-benchmark/internal/messages"
 	"github.com/mmsqe/evm-benchmark/internal/tempotx"
@@ -91,6 +94,8 @@ func TestTempoEnrichSpecRejectsUnpayableLoad(t *testing.T) {
 		{"fresh", messages.BenchmarkSpec{TxType: erc20, ERC20TransferGas: 300_000, TempoTxShape: "fresh"}, "below the floor"},
 		{"approve", messages.BenchmarkSpec{TxType: erc20, ERC20TransferGas: 300_000, TempoTxShape: "approve"}, "below the floor"},
 		{"fresh with room", messages.BenchmarkSpec{TxType: erc20, ERC20TransferGas: 600_000, TempoTxShape: "fresh"}, ""},
+		{"valid after", messages.BenchmarkSpec{TxType: erc20, ERC20TransferGas: 280_000, TempoValidAfterSeconds: 120}, ""},
+		{"valid after too far", messages.BenchmarkSpec{TxType: erc20, ERC20TransferGas: 280_000, TempoValidAfterSeconds: 121}, "tempo_valid_after_seconds"},
 	} {
 		switch err := (tempoRuntime{}).EnrichSpec(&tc.spec); {
 		case tc.want == "" && err != nil:
@@ -187,6 +192,24 @@ func TestTempoProduceTxsNative(t *testing.T) {
 	for i, r := range raws {
 		if !strings.HasPrefix(r, "0x76") {
 			t.Fatalf("tx %d is not a native envelope: %s", i, r)
+		}
+	}
+}
+
+// TestTempoProduceTxsValidAfter pins tempo_valid_after_seconds: every
+// transaction carries the same bound, that long after signing.
+func TestTempoProduceTxsValidAfter(t *testing.T) {
+	spec := tempoNativeSpec()
+	spec.TempoValidAfterSeconds = 60
+	earliest := uint64(time.Now().Unix()) + 60
+	for i, raw := range produceTempoTxs(t, spec, 0) {
+		var fields []rlp.RawValue
+		var validAfter uint64
+		if err := rlp.DecodeBytes(hexutil.MustDecode(raw)[1:], &fields); err != nil {
+			t.Fatalf("tx %d: %v", i, err)
+		}
+		if err := rlp.DecodeBytes(fields[9], &validAfter); err != nil || validAfter < earliest || validAfter > earliest+5 {
+			t.Errorf("tx %d: valid_after %d (%v), want %d or just after", i, validAfter, err, earliest)
 		}
 	}
 }

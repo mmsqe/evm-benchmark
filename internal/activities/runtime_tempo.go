@@ -30,6 +30,10 @@ const (
 	// below is rejected with "call gas cost exceeds the gas limit".
 	tempoMinTxGas = 272000
 
+	// tempoMaxValidAfterSeconds is how far ahead Tempo's pool accepts a
+	// transaction's valid_after.
+	tempoMaxValidAfterSeconds = 120
+
 	// tempoNewNonceKeyGas is the intrinsic surcharge on the first transaction
 	// of a user nonce key (key != 0); later ones pay 5,000, key 0 nothing.
 	tempoNewNonceKeyGas = 22100
@@ -84,6 +88,9 @@ func (tempoRuntime) EnrichSpec(spec *messages.BenchmarkSpec) error {
 	}
 	if spec.ERC20ContractAddress == "" {
 		spec.ERC20ContractAddress = tempoDefaultFeeToken
+	}
+	if after := spec.TempoValidAfterSeconds; after < 0 || after > tempoMaxValidAfterSeconds || (after > 0 && spec.TempoLegacyTxs) {
+		return fmt.Errorf("tempo_valid_after_seconds must be 0 to %d and needs native transactions (got %d)", tempoMaxValidAfterSeconds, after)
 	}
 	minGas := uint64(tempoMinTxGas)
 	if shape := strings.TrimSpace(spec.TempoTxShape); shape != "" {

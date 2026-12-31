@@ -243,6 +243,10 @@ capacity, and keep loads small.
 load and keep the run off each account's own nonce, at 22,100 gas for a key's
 first transaction and 5,000 after.
 
+`tempo_valid_after_seconds` (120 at most) makes every transaction valid only
+that long after signing, so a sender slower than the chain fills the pool
+first. `drain_summary` is then the rate the chain takes the load at.
+
 ### Troubleshooting
 
 Verify the accounts the generator signs from can actually pay, against the RPC

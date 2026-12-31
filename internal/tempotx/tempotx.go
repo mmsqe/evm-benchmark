@@ -40,6 +40,7 @@ type Tx struct {
 	GasLimit             uint64
 	NonceKey             uint64
 	Nonce                uint64
+	ValidAfter           uint64 // earliest block timestamp, in unix seconds; 0 is none
 	FeeToken             common.Address
 	Calls                []Call
 }
@@ -99,7 +100,7 @@ func (t *Tx) fields(sig []byte) []any {
 		t.NonceKey,         // 6: nonceKey
 		t.Nonce,            // 7: nonce
 		uint64(0),          // 8: validBefore
-		uint64(0),          // 9: validAfter
+		t.ValidAfter,       // 9: validAfter
 		t.FeeToken.Bytes(), // 10: feeToken (20 bytes)
 		[]byte{},           // 11: feePayerSignatureOrSender (none)
 		[]any{},

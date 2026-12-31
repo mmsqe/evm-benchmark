@@ -75,6 +75,8 @@ type BenchmarkSpec struct {
 	// plain sequential nonces; >1 lets one owner issue parallel-eligible txs —
 	// with tx_shape=approve, the conflict workload on the allowance slot.
 	TempoNonceLanes int `yaml:"tempo_nonce_lanes"`
+	// Seconds after signing before a transaction may be included; 0 is at once.
+	TempoValidAfterSeconds int `yaml:"tempo_valid_after_seconds"`
 	// Workload shape for the native generator: self (uncontended), hot (every
 	// sender writes one recipient's balance), noop (execution floor) or batch
 	// (several calls per transaction). Empty means the generator's default.
